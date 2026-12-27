@@ -336,6 +336,21 @@ h1{font-size:38px}
 .stats b{font-size:30px}
 .bar{flex-basis:54px}
 }
+
+body.santa{--ink:#fdf6e9;--ink2:#f3e5c8;--mute:#d8c9a3;--line:#7a5c2e;--paper:#123524;--page:#0c2a1c;--warn:#ff6b5e;--save:#ffd94d;--bar:#2e7d52;--soft:#16402b;--pine:#2e7d52;--sred:#c22e24;
+background:radial-gradient(ellipse at 50% -10%,#17573a 0%,#0c2a1c 55%)!important;color:var(--ink)}
+body.santa .card{background:linear-gradient(180deg,#14402b,#0f3524);border:1px solid #7a5c2e;border-radius:14px;padding:24px;box-shadow:0 8px 28px rgba(0,0,0,.35)}
+body.santa .hero,body.santa h1,body.santa .lede{color:var(--ink)}
+body.santa .eyebrow{color:#ffd94d}
+body.santa button{background:#c22e24;color:#fff;border-color:#c22e24}
+body.santa #santaBtn{background:#ffd94d;color:#5a3a00;border-color:#ffd94d}
+body.santa input,body.santa select,body.santa textarea{background:#0a2418;color:var(--ink);border-color:#7a5c2e}
+body.santa pre{background:#0a2418;color:#f3e5c8;border:1px dashed #7a5c2e}
+body.santa .bar i{background:linear-gradient(180deg,#3fae6d,#1e5a3a)}
+body.santa .bar.hot i{background:linear-gradient(180deg,#e0483c,#a5241b)}
+body.santa::before{content:"";position:fixed;top:0;left:0;right:0;height:10px;z-index:50;
+background:radial-gradient(circle at 12px 5px,#ffd94d 3px,transparent 4px),radial-gradient(circle at 42px 5px,#ff6b5e 3px,transparent 4px),radial-gradient(circle at 72px 5px,#7fe0a8 3px,transparent 4px),radial-gradient(circle at 102px 5px,#fff3c4 3px,transparent 4px);
+background-size:120px 10px;background-repeat:repeat-x;pointer-events:none}
 </style></head><body><div class=wrap>
 <div class=topbar>
 <p class=eyebrow style="margin:0">Fly.io Hack-mas 2026</p>
@@ -387,11 +402,11 @@ function toggleSanta(){santaOn=!santaOn;
 if(santaOn){prevLang=lang.value;setLang('sa');
 santaBtn.textContent='🎄 Santa mode: ON';santaBtn.setAttribute('aria-pressed','true');
 santaBtn.style.background='#b3261e';santaBtn.style.color='#fff';santaBtn.style.borderColor='#b3261e';
-document.body.style.background='#fdf6ec'}
+document.body.classList.add('santa')}
 else{setLang(prevLang);lang.value=prevLang;
 santaBtn.textContent='🎅 Santa mode';santaBtn.setAttribute('aria-pressed','false');
 santaBtn.style.background='#fff';santaBtn.style.color='#16161a';santaBtn.style.borderColor='#d8d8d2';
-document.body.style.background='#fafaf8'}}
+document.body.classList.remove('santa')}}
 function setLang(v){L=v;let t=T[v];document.querySelector('h1').textContent=t.title;
 document.querySelector('.lede').textContent=t.lede;
 tReview.textContent=t.review;tReviewSub.textContent=t.reviewSub;
