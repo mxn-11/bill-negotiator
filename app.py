@@ -158,6 +158,7 @@ def analyze(c, provider):
     return {"provider": provider, "months": len(h), "first": first, "previous": prev,
             "latest": last, "change_pct": round(change, 1),
             "total_change_pct": round(total_change, 1),
+            "currency": h[-1].get("currency") or "IDR",
             "failed_arguments": failed, "won_count": len(won),
             "total_saved": sum(n["saved"] for n in won)}
 
@@ -197,8 +198,11 @@ def review(c):
             it["competitor"] = row[1]; it["competitor_price"] = row[2]
     due_soon = [i["provider"] for i in items if i.get("due_in_days", 99) <= 7]
     items.sort(key=lambda x: -x.get("change_pct", 0))
+    savings = [dict(r) for r in c.execute(
+        "SELECT provider, saved, created FROM negotiations "
+        "WHERE outcome='won' AND saved>0 ORDER BY id")]
     return {"providers": items, "alerts": alerts, "due_soon": due_soon,
-            "total_saved": total_saved,
+            "total_saved": total_saved, "savings": savings,
             "checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
 
 def script(a, competitor=None, competitor_price=None):
@@ -209,7 +213,8 @@ def script(a, competitor=None, competitor_price=None):
     last_dir = "up" if a["change_pct"] >= 0 else "down"
     lines = [
         f"Hello, I have been {article} {a['provider']} customer for {a['months']} months.",
-        f"My bill went from {a['first']:,.0f} to {a['latest']:,.0f}, "
+        f"My bill went from {a.get('currency','IDR')} {a['first']:,.0f} "
+        f"to {a.get('currency','IDR')} {a['latest']:,.0f}, "
         f"{direction} {abs(a['total_change_pct'])}% since I started, "
         f"{last_dir} {abs(a['change_pct'])}% last month.",
         "I am not asking for a favour. I am asking to keep the price I signed up for, "
@@ -217,7 +222,7 @@ def script(a, competitor=None, competitor_price=None):
     ]
     if competitor and competitor_price:
         lines.insert(3, f"{competitor} offers me the same service for "
-                        f"{competitor_price:,.0f}. Match it and I stay.")
+                        f"{a.get('currency','IDR')} {competitor_price:,.0f}. Match it and I stay.")
     return "\n".join(lines)
 
 def internal_notes(a):
@@ -376,7 +381,9 @@ background-size:120px 10px;background-repeat:repeat-x;pointer-events:none}
 <p id=parseOut class=statusout></p></div>
 <div class=card><h3 id=tRecord>Record a bill</h3><p id=tRecordP>Stored on the Sprite disk and in Pinecone, through a Sprites connector. No provider key ever enters the Sprite.</p>
 <div class=row><input id=p placeholder="Provider, e.g. Internet"><label class=monthlabel><span id=tBillMonth>Bill month</span><input id=m type=month aria-label="Bill month"></label>
-<input id=a placeholder="Amount" type=number><button id=rb onclick=add()>Record</button></div></div>
+<input id=a placeholder="Amount" type=number><select id=cur aria-label="Currency">
+<option>IDR</option><option>USD</option><option>EUR</option><option>JPY</option>
+<option>SGD</option><option>MYR</option></select><button id=rb onclick=add()>Record</button></div></div>
 <div class=card><h3 id=tProvider>Provider settings</h3>
 <p id=tProviderP>Due day and a competitor offer. The agent flags bills due this week and names the competitor price in your script.</p>
 <div class=row><input id=pp placeholder="Provider" value="Internet">
@@ -398,6 +405,8 @@ background-size:120px 10px;background-repeat:repeat-x;pointer-events:none}
 <script>
 const T={en:{title:"Bill Negotiator",lede:"A personal agent that lives on a Sprite, remembers every bill you record, detects price increases across months, and builds your negotiation case from that history.",record:"Record a bill",recordP:"Stored on the Sprite disk and in Pinecone, through a Sprites connector. No provider key ever enters the Sprite.",build:"Build a negotiation case",buildP:"Demo history is loaded so you can try the agent right away.",outcome:"Record a negotiation outcome",outcomeP:"The agent learns. Failed arguments are never suggested twice.",press:"Press Build my case to see the agent reason from its recorded history.",months:"months remembered",since:"since you started",last:"last month",recordBtn:"Record",buildBtn:"Build my case",outcomeBtn:"Record outcome",prov:"Provider, e.g. Internet",amount:"Amount",arg:"Argument you used",saved:"Saved amount",won:"Won",failed:"Failed",how1t:"Runtime",how1:"One Python file on a Fly.io Sprite. Standard library only, nothing to install.",how2t:"How the script is built",how2:"Every number comes from your recorded bills. The script is filled from templates, so no figure is invented.",how3t:"Source",how3:"github.com/mxn-11/bill-negotiator · MIT license.",foot:"Built during Hack-mas, 26 December 2026 to 1 January 2027. One Python file, standard library only.",review:"Agent review",reviewSub:"The agent checks every provider on its own and flags what needs negotiating.",paste:"Paste a bill",pasteP:"Paste the text of a bill email or receipt. The agent reads the provider, month and amount itself.",pasteBtn:"Read and record",pastePh:"e.g. Your Internet bill for December 2026 is 135,000",provider:"Provider settings",providerP:"Due day and a competitor offer. The agent flags bills due this week and names the competitor price in your script.",save:"Save",copy:"Copy script",download:"Download case",dueIn:"due in",nothingUrgent:"Nothing urgent.",dueNow:"due soon, review now.",totalSaved:"Total saved so far",billMonth:"Bill month",dueDay:"Due day (1-28)",competitor:"Competitor name",competitorPrice:"Competitor price",monthsWord:"months",needsNeg:"Needs negotiating:"},es:{title:"Negociador de Facturas",lede:"Un agente personal que vive en un Sprite, recuerda cada factura que registras, detecta aumentos de precio entre meses y construye tu caso de negociación desde ese historial.",record:"Registrar una factura",recordP:"Guardado en el disco del Sprite y en Pinecone, mediante un conector de Sprites. Ninguna clave entra en el Sprite.",build:"Construir un caso de negociación",buildP:"Historial de demostración cargado para probar el agente al instante.",outcome:"Registrar un resultado",outcomeP:"El agente aprende. Los argumentos fallidos nunca se sugieren dos veces.",press:"Pulsa Construir mi caso para ver al agente razonar desde su historial registrado.",months:"meses recordados",since:"desde que empezaste",last:"el mes pasado",recordBtn:"Registrar",buildBtn:"Construir mi caso",outcomeBtn:"Registrar resultado",prov:"Proveedor, p. ej. Internet",amount:"Importe",arg:"Argumento que usaste",saved:"Importe ahorrado",won:"Ganó",failed:"Falló",how1t:"Ejecución",how1:"Un archivo Python en un Sprite de Fly.io. Solo biblioteca estándar, nada que instalar.",how2t:"Cómo se arma el guion",how2:"Cada cifra sale de tus facturas registradas. El guion se completa con plantillas, así que ninguna cifra se inventa.",how3t:"Código",how3:"github.com/mxn-11/bill-negotiator · licencia MIT.",foot:"Construido durante Hack-mas, del 26 de diciembre de 2026 al 1 de enero de 2027. Un archivo Python, solo biblioteca estándar.",review:"Revisión del agente",reviewSub:"El agente revisa cada proveedor por su cuenta y marca lo que hay que negociar.",paste:"Pegar una factura",pasteP:"Pega el texto de un correo o recibo. El agente lee el proveedor, el mes y el importe.",pasteBtn:"Leer y registrar",pastePh:"p. ej. Tu factura de Internet de diciembre de 2026 es 135.000",provider:"Ajustes del proveedor",providerP:"Día de vencimiento y oferta de un competidor. El agente marca las facturas que vencen esta semana y nombra el precio rival en tu guion.",save:"Guardar",copy:"Copiar guion",download:"Descargar caso",dueIn:"vence en",nothingUrgent:"Nada urgente.",dueNow:"vence pronto, revísalo ahora.",totalSaved:"Total ahorrado hasta ahora",billMonth:"Mes de la factura",dueDay:"Día de vencimiento (1-28)",competitor:"Nombre del competidor",competitorPrice:"Precio del competidor",monthsWord:"meses",needsNeg:"Necesita negociación:"},ja:{title:"請求交渉エージェント",lede:"Sprite 上に住むパーソナルエージェント。記録した請求をすべて覚え、月ごとの値上げを検出し、その履歴から交渉ケースを組み立てます。",record:"請求を記録",recordP:"Sprite のディスクと Pinecone に、Sprites コネクタ経由で保存。プロバイダのキーは Sprite に入りません。",build:"交渉ケースを作成",buildP:"デモ履歴を読み込み済み。すぐに試せます。",outcome:"交渉結果を記録",outcomeP:"エージェントは学習します。失敗した主張は二度と提案されません。",press:"「ケースを作成」を押すと、記録した履歴から推論します。",months:"か月分を記憶",since:"開始以来",last:"先月",recordBtn:"記録",buildBtn:"ケースを作成",outcomeBtn:"結果を記録",prov:"プロバイダ、例:インターネット",amount:"金額",arg:"使った主張",saved:"節約額",won:"成功",failed:"失敗",how1t:"実行環境",how1:"Fly.io Sprite 上の Python ファイル1つ。標準ライブラリのみで、インストール不要。",how2t:"スクリプトの作り方",how2:"数字はすべて記録した請求から取得。テンプレートで組み立てるため、数字を作り出すことはありません。",how3t:"ソース",how3:"github.com/mxn-11/bill-negotiator · MIT ライセンス。",foot:"Hack-mas 期間中(2026年12月26日〜2027年1月1日)に構築。Python ファイル1つ、標準ライブラリのみ。",review:"エージェントレビュー",reviewSub:"エージェントが各プロバイダを自分で確認し、交渉が必要なものを知らせます。",paste:"請求を貼り付け",pasteP:"請求メールや領収書のテキストを貼り付けてください。プロバイダ、月、金額をエージェントが読み取ります。",pasteBtn:"読み取って記録",pastePh:"例:2026年12月のインターネット請求は135,000です",provider:"プロバイダ設定",providerP:"支払日と競合のオファー。今週期限の請求を知らせ、スクリプトに競合価格を入れます。",save:"保存",copy:"スクリプトをコピー",download:"ケースをダウンロード",dueIn:"期限まで",nothingUrgent:"緊急のものはありません。",dueNow:"期限が近いです。今すぐ確認してください。",totalSaved:"これまでの節約合計",billMonth:"請求月",dueDay:"支払日 (1-28)",competitor:"競合名",competitorPrice:"競合価格",monthsWord:"か月",needsNeg:"交渉が必要:"},sa:{title:"Bill Negotiator",lede:"A personal agent that lives on a Sprite, remembers every bill you record, detects price increases across months, and builds your negotiation case from that history.",record:"Record a bill",recordP:"Stored on the Sprite disk and in Pinecone, through a Sprites connector. No provider key ever enters the Sprite.",build:"Build a negotiation case",buildP:"Demo history is loaded so you can try the agent right away.",outcome:"Record a negotiation outcome",outcomeP:"The agent learns. Failed arguments are never suggested twice.",press:"Press Build my case to see the agent reason from its recorded history.",months:"months remembered",since:"since you started",last:"last month",recordBtn:"Record",buildBtn:"Build my case",outcomeBtn:"Record outcome",prov:"Provider, e.g. Internet",amount:"Amount",arg:"Argument you used",saved:"Saved amount",won:"Won",failed:"Failed",how1t:"Runtime",how1:"One Python file on a Fly.io Sprite. Standard library only, nothing to install.",how2t:"How the script is built",how2:"Every number comes from your recorded bills. The script is filled from templates, so no figure is invented.",how3t:"Source",how3:"github.com/mxn-11/bill-negotiator · MIT license.",foot:"Built during Hack-mas, 26 December 2026 to 1 January 2027. One Python file, standard library only.",review:"Agent review",reviewSub:"The agent checks every provider on its own and flags what needs negotiating.",paste:"Paste a bill",pasteP:"Paste the text of a bill email or receipt. The agent reads the provider, month and amount itself.",pasteBtn:"Read and record",pastePh:"e.g. Your Internet bill for December 2026 is 135,000",provider:"Provider settings",providerP:"Due day and a competitor offer. The agent flags bills due this week and names the competitor price in your script.",save:"Save",copy:"Copy script",download:"Download case",dueIn:"due in",nothingUrgent:"Nothing urgent.",dueNow:"due soon, review now.",totalSaved:"Total saved so far",billMonth:"Bill month",dueDay:"Due day (1-28)",competitor:"Competitor name",competitorPrice:"Competitor price",monthsWord:"months",needsNeg:"Needs negotiating:"}};
 let L='en',prevLang='en',santaOn=false;
+function fmt(n){let loc={en:'en-US',es:'es-ES',ja:'ja-JP',sa:'en-US'}[L]||'en-US';
+return new Intl.NumberFormat(loc,{maximumFractionDigits:0}).format(n)}
 function toggleSanta(){santaOn=!santaOn;
 if(santaOn){prevLang=lang.value;setLang('sa');
 santaBtn.textContent='🎄 Santa mode: ON';santaBtn.setAttribute('aria-pressed','true');
@@ -429,7 +438,7 @@ document.querySelector('.foot').textContent=t.foot}
 </script>
 <script>
 async function post(u,b){let r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});return r.json()}
-async function add(){rb.disabled=true;let d=await post('/bill',{provider:p.value,month:m.value,amount:+a.value});rb.disabled=false;
+async function add(){rb.disabled=true;let d=await post('/bill',{provider:p.value,month:m.value,amount:+a.value,currency:cur.value});rb.disabled=false;
 out.textContent='Recorded. Pinecone memory: '+(d.pinecone?'saved':'unavailable')+'. Months on record: '+d.analysis.months+'.'}
 async function neg(){nb.disabled=true;out.textContent='Building your case from history...';let d=await post('/negotiate',{provider:np.value});nb.disabled=false;
 let a=d.analysis;stats.innerHTML=a.months>1?'<div class=stats><div><b>'+a.months+'</b><span>months remembered</span></div><div><b class=up>+'+a.total_change_pct+'%</b><span>since you started</span></div><div><b class=up>+'+a.change_pct+'%</b><span>last month</span></div></div>':'';
@@ -440,7 +449,8 @@ out.textContent='Outcome recorded. Build the case again to see what the agent le
 async function loadReview(){let r=await fetch('/review');let d=await r.json();
 let rows=d.providers.map(a=>'<div style="display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid #eee"><div><b>'+a.provider+'</b> <span style="color:#6b6b76">'+(a.months||0)+' '+T[L].monthsWord+'</span>'+(a.anomaly?' <span style="color:#b3261e;font-weight:600">anomaly</span>':'')+(a.due_in_days!==undefined&&a.due_in_days<=7?' <span style="color:#b3261e;font-weight:600">due in '+a.due_in_days+'d</span>':'')+'</div><div style="text-align:right"><b class="'+(a.change_pct>0?'up':'')+'">'+(a.change_pct!==undefined?(a.change_pct>0?'+':'')+a.change_pct+'%':'')+'</b> <span style="color:#6b6b76">'+a.status+(a.forecast_next?' · next ~'+Math.round(a.forecast_next/1000)+'k':'')+'</span></div></div>').join('');
 let t=T[L];let urgent=d.due_soon&&d.due_soon.length;
-reviewOut.innerHTML=rows+'<p style="margin:14px 0 0;color:#44444e">'+(d.alerts.length?t.needsNeg+' <b>'+d.alerts.join(', ')+'</b>. ':urgent?'<b>'+d.due_soon.join(', ')+'</b> '+t.dueNow+' ':t.nothingUrgent+' ')+t.totalSaved+': <b>'+d.total_saved.toLocaleString()+'</b>.</p>'}
+let sav=d.savings||[];let savHtml='';if(sav.length){let mx=Math.max(...sav.map(x=>x.saved),1);savHtml='<div style="margin-top:16px"><b>'+t.totalSaved+'</b><div class=bars style="height:110px">'+sav.map(x=>'<div class=bar><b>'+fmt(x.saved)+'</b><i style="height:'+Math.round(x.saved/mx*64)+'px;background:var(--save)"></i><span>'+x.provider+'</span></div>').join('')+'</div></div>'}
+reviewOut.innerHTML=rows+savHtml+'<p style="margin:14px 0 0;color:#44444e">'+(d.alerts.length?t.needsNeg+' <b>'+d.alerts.join(', ')+'</b>. ':urgent?'<b>'+d.due_soon.join(', ')+'</b> '+t.dueNow+' ':t.nothingUrgent+' ')+t.totalSaved+': <b>'+fmt(d.total_saved)+'</b>.</p>'}
 loadReview();
 async function saveProvider(){psb.disabled=true;
 await post('/provider',{provider:pp.value,due_day:+pd.value||null,competitor:pc.value||null,competitor_price:+pcp.value||null});
@@ -489,8 +499,9 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/parse":
             return self.send_json(parse_bill_text(data.get("text", "")))
         if self.path == "/bill":
-            c.execute("INSERT INTO bills(provider,month,amount,note,created) VALUES(?,?,?,?,?)",
-                      (data["provider"], data["month"], data["amount"], data.get("note", ""), now))
+            c.execute("INSERT INTO bills(provider,month,amount,currency,note,created) VALUES(?,?,?,?,?,?)",
+                      (data["provider"], data["month"], data["amount"],
+                       data.get("currency", "IDR"), data.get("note", ""), now))
             c.commit()
             try:
                 ok = remember(f"{data['provider']} bill {data['month']}: {data['amount']}",
