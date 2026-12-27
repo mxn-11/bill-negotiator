@@ -47,3 +47,16 @@ assert status["connected"] is False and status["key_in_sprite"] is False, status
 assert "local-only" in status["mode"], status
 
 print("all tests passed")
+
+# page JS must parse: extract scripts and check with node when available
+import re, shutil, subprocess
+scripts = re.findall(r"<script>(.*?)</script>", app.PAGE, flags=re.S)
+assert scripts, "no script in PAGE"
+for i, js in enumerate(scripts):
+    assert "'\n" not in js.replace("\\n", ""), f"bare newline in JS string, script {i}"
+    if shutil.which("node"):
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
+            f.write(js); path = f.name
+        r = subprocess.run(["node", "--check", path], capture_output=True)
+        assert r.returncode == 0, r.stderr.decode()[:400]
+print("page JS parses")

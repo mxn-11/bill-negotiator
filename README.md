@@ -84,8 +84,8 @@ One Python file, standard library only. No dependencies to install.
 
 ## Honest notes
 
-- The demo history (Internet bills, October 2026 to February 2027) is demo
-  data loaded to show the agent reasoning, not real bills.
+- The demo history is demo data loaded to show the agent reasoning,
+  not real bills. Record your own bills to replace it.
 - Bill parsing is a local text parser, not an LLM call. It handles English
   and Indonesian month names and common providers, and reports when it cannot
   find an amount instead of guessing.
