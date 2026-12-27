@@ -28,7 +28,8 @@ c.commit()
 a2 = app.analyze(c, "Internet")
 assert a2["failed_arguments"] == ["threatened to cancel"], a2
 assert a2["won_count"] == 1 and a2["total_saved"] == 20000, a2
-assert "do not reuse: threatened to cancel" in app.script(a2)
+assert "threatened to cancel" not in app.script(a2)
+assert any("threatened to cancel" in n for n in app.internal_notes(a2))
 
 r = app.review(c)
 assert r["alerts"] == ["Internet"], r

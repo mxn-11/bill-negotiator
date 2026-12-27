@@ -202,21 +202,29 @@ def review(c):
 def script(a, competitor=None, competitor_price=None):
     if a.get("months", 0) < 2:
         return "Record at least two months first. I negotiate from history, not from vibes."
+    article = "an" if a["provider"][:1].lower() in "aeiou" else "a"
+    direction = "up" if a["total_change_pct"] >= 0 else "down"
+    last_dir = "up" if a["change_pct"] >= 0 else "down"
     lines = [
-        f"Hello, I have been a {a['provider']} customer for {a['months']} months.",
+        f"Hello, I have been {article} {a['provider']} customer for {a['months']} months.",
         f"My bill went from {a['first']:,.0f} to {a['latest']:,.0f}, "
-        f"up {a['total_change_pct']}% since I started, {a['change_pct']}% last month alone.",
+        f"{direction} {abs(a['total_change_pct'])}% since I started, "
+        f"{last_dir} {abs(a['change_pct'])}% last month.",
         "I am not asking for a favour. I am asking to keep the price I signed up for, "
         "or I will move to a competitor this week.",
     ]
     if competitor and competitor_price:
         lines.insert(3, f"{competitor} offers me the same service for "
                         f"{competitor_price:,.0f}. Match it and I stay.")
-    if a["failed_arguments"]:
-        lines.append("Note to self, do not reuse: " + "; ".join(a["failed_arguments"]))
-    if a["won_count"]:
-        lines.append(f"Last time this worked and saved {a['total_saved']:,.0f}. Same approach.")
     return "\n".join(lines)
+
+def internal_notes(a):
+    notes = []
+    if a.get("failed_arguments"):
+        notes.append("Do not reuse: " + "; ".join(a["failed_arguments"]))
+    if a.get("won_count") and a.get("total_saved"):
+        notes.append(f"Last win saved {a['total_saved']:,.0f}. Same approach.")
+    return notes
 
 PAGE = """<!doctype html><html lang=en><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1">
@@ -240,35 +248,36 @@ pre{white-space:pre-wrap;background:#f2f2ef;border:1px solid #e4e4e0;padding:20p
 .how{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:18px;margin:36px 0 0}
 .how div{border-top:2px solid #16161a;padding-top:14px}.how b{display:block;margin-bottom:6px}.how p{margin:0;color:#55555f;font-size:14px}
 .foot{color:#8a8a94;font-size:13px;margin-top:48px;border-top:1px solid #e4e4e0;padding-top:20px}
+@media(max-width:560px){h1{font-size:34px}.eyebrow{flex-basis:100%}}
 </style></head><body><div class=wrap>
 <div style="display:flex;justify-content:space-between;align-items:center">
 <p class=eyebrow style="margin:0">Fly.io Hack-mas 2026</p>
 <span style="display:flex;gap:8px;align-items:center">
 <button id=santaBtn onclick=toggleSanta() aria-pressed=false
-style="padding:12px 16px;border-radius:999px;border:1px solid #d8d8d2;background:#fff;color:#16161a;font-weight:600;cursor:pointer">🎅 Santa mode</button>
+style="white-space:nowrap;padding:12px 16px;border-radius:999px;border:1px solid #d8d8d2;background:#fff;color:#16161a;font-weight:600;cursor:pointer">🎅 Santa mode</button>
 <select id=lang onchange=setLang(this.value) aria-label="Language">
 <option value=en>English</option><option value=es>Español</option><option value=ja>日本語</option></select></span></div>
 <h1>Bill Negotiator</h1>
 <p id=memStatus style="font-size:13px;color:#6b6b76;margin:0 0 18px">Checking memory...</p><p class=lede>A personal agent that lives on a Sprite, remembers every bill you record, detects price increases across months, and builds your negotiation case from that history.</p>
-<div class=card id=reviewCard><h3 id=reviewTitle>Agent review</h3>
-<p id=reviewSub>The agent checks every provider on its own and flags what needs negotiating.</p>
+<div class=card id=reviewCard><h3 id=tReview>Agent review</h3>
+<p id=tReviewSub>The agent checks every provider on its own and flags what needs negotiating.</p>
 <div id=reviewOut>Checking...</div></div>
-<div class=card><h3>Paste a bill</h3>
-<p>Paste the text of a bill email or receipt. The agent reads the provider, month and amount itself.</p>
+<div class=card><h3 id=tPaste>Paste a bill</h3>
+<p id=tPasteP>Paste the text of a bill email or receipt. The agent reads the provider, month and amount itself.</p>
 <textarea id=paste rows=4 placeholder="e.g. Tagihan IndiHome Desember 2026 sebesar Rp135.000" style="width:100%;box-sizing:border-box;padding:12px 14px;border-radius:9px;border:1px solid #d8d8d2;font-size:15px;font-family:inherit"></textarea>
 <div class=row style="margin-top:10px"><button id=pb onclick=parsePaste()>Read and record</button></div>
 <p id=parseOut style="margin:12px 0 0;color:#44444e"></p></div>
 <div class=card><h3>Record a bill</h3><p>Stored on the Sprite disk and in Pinecone, through a Sprites connector. No provider key ever enters the Sprite.</p>
 <div class=row><input id=p placeholder="Provider, e.g. Internet"><input id=m type=month aria-label="Bill month">
 <input id=a placeholder="Amount" type=number><button id=rb onclick=add()>Record</button></div></div>
-<div class=card><h3>Build a negotiation case</h3><p>Demo history is loaded: Internet bills for October, November and December.</p>
+<div class=card><h3 id=tBuild>Build a negotiation case</h3><p id=tBuildP>Demo history is loaded so you can try the agent right away.</p>
 <div class=row><input id=np placeholder="Provider" value="Internet"><button id=nb onclick=neg()>Build my case</button></div>
 <div id=stats></div><div id=chart></div><div class=row style="margin-top:14px">
-<button id=copyBtn onclick=copyScript()>Copy script</button>
-<button id=dlBtn onclick=downloadCase() style="background:#fff;color:#16161a;border:1px solid #d8d8d2">Download case</button></div>
-<pre id=out>Press Build my case to see the agent reason from three months of history.</pre></div>
-<div class=card><h3>Provider settings</h3>
-<p>Due day and a competitor offer. The agent flags bills due this week and names the competitor price in your script.</p>
+<button id=copyBtn disabled onclick=copyScript()>Copy script</button>
+<button id=dlBtn disabled onclick=downloadCase() style="background:#fff;color:#16161a;border:1px solid #d8d8d2">Download case</button></div>
+<pre id=out>Press Build my case to see the agent reason from its recorded history.</pre></div>
+<div class=card><h3 id=tProvider>Provider settings</h3>
+<p id=tProviderP>Due day and a competitor offer. The agent flags bills due this week and names the competitor price in your script.</p>
 <div class=row><input id=pp placeholder="Provider" value="Internet">
 <input id=pd placeholder="Due day (1-28)" type=number min=1 max=28>
 <input id=pc placeholder="Competitor name"><input id=pcp placeholder="Competitor price" type=number>
@@ -287,10 +296,10 @@ style="padding:12px 16px;border-radius:999px;border:1px solid #d8d8d2;background
 </div>
 <script>
 const T={
-en:{title:"Bill Negotiator",lede:"A personal agent that lives on a Sprite, remembers every bill you record, detects price increases across months, and builds your negotiation case from that history.",record:"Record a bill",recordP:"Stored on the Sprite disk and in Pinecone, through a Sprites connector. No provider key ever enters the Sprite.",build:"Build a negotiation case",buildP:"Demo history is loaded: Internet bills for October, November and December.",outcome:"Record a negotiation outcome",outcomeP:"The agent learns. Failed arguments are never suggested twice.",press:"Press Build my case to see the agent reason from three months of history.",months:"months remembered",since:"since you started",last:"last month"},
+en:{title:"Bill Negotiator",lede:"A personal agent that lives on a Sprite, remembers every bill you record, detects price increases across months, and builds your negotiation case from that history.",record:"Record a bill",recordP:"Stored on the Sprite disk and in Pinecone, through a Sprites connector. No provider key ever enters the Sprite.",build:"Build a negotiation case",buildP:"Demo history is loaded so you can try the agent right away.",outcome:"Record a negotiation outcome",outcomeP:"The agent learns. Failed arguments are never suggested twice.",press:"Press Build my case to see the agent reason from its recorded history.",months:"months remembered",since:"since you started",last:"last month"},
 id:{title:"Negosiator Tagihan",lede:"Agent personal yang hidup di Sprite, mengingat setiap tagihan yang kamu catat, mendeteksi kenaikan harga antar bulan, dan menyusun kasus negosiasimu dari riwayat itu.",record:"Catat tagihan",recordP:"Disimpan di disk Sprite dan di Pinecone, lewat connector Sprites. Kunci provider tidak pernah masuk Sprite.",build:"Susun kasus negosiasi",buildP:"Riwayat demo sudah dimuat: tagihan Internet Oktober, November, dan Desember.",outcome:"Catat hasil negosiasi",outcomeP:"Agent belajar. Argumen yang gagal tidak pernah disarankan dua kali.",press:"Tekan Susun kasusku untuk melihat agent bernalar dari riwayat tiga bulan.",months:"bulan diingat",since:"sejak kamu mulai",last:"bulan terakhir"},
-es:{title:"Negociador de Facturas",lede:"Un agente personal que vive en un Sprite, recuerda cada factura que registras, detecta aumentos de precio entre meses y construye tu caso de negociación desde ese historial.",record:"Registrar una factura",recordP:"Guardado en el disco del Sprite y en Pinecone, mediante un conector de Sprites. Ninguna clave entra en el Sprite.",build:"Construir un caso de negociación",buildP:"Historial de demostración cargado: facturas de Internet de octubre, noviembre y diciembre.",outcome:"Registrar un resultado",outcomeP:"El agente aprende. Los argumentos fallidos nunca se sugieren dos veces.",press:"Pulsa Construir mi caso para ver al agente razonar desde tres meses de historial.",months:"meses recordados",since:"desde que empezaste",last:"el mes pasado"},
-ja:{title:"請求交渉エージェント",lede:"Sprite 上に住むパーソナルエージェント。記録した請求をすべて覚え、月ごとの値上げを検出し、その履歴から交渉ケースを組み立てます。",record:"請求を記録",recordP:"Sprite のディスクと Pinecone に、Sprites コネクタ経由で保存。プロバイダのキーは Sprite に入りません。",build:"交渉ケースを作成",buildP:"デモ履歴を読み込み済み:10月、11月、12月のインターネット請求。",outcome:"交渉結果を記録",outcomeP:"エージェントは学習します。失敗した主張は二度と提案されません。",press:"「ケースを作成」を押すと、3か月の履歴から推論します。",months:"か月分を記憶",since:"開始以来",last:"先月",recordBtn:"Record",buildBtn:"Build my case",outcomeBtn:"Record outcome",prov:"Provider, e.g. Internet",amount:"Amount",arg:"Argument you used",saved:"Saved amount",won:"Won",failed:"Failed",how1t:"Memory that persists",how1:"Bills and negotiation outcomes live on the Sprite disk, so the agent remembers after sleep and restart.",how2t:"Connector, not keys",how2:"Every Pinecone call goes through the Sprites gateway. The credential stays outside the Sprite.",how3t:"Learns from outcomes",how3:"Record what worked and what failed. Failed arguments are never suggested twice.",foot:"Built during Hack-mas, 26 December 2026 to 1 January 2027. One Python file, standard library only.",recordBtn:"Catat",buildBtn:"Susun kasusku",outcomeBtn:"Catat hasil",prov:"Provider, mis. Internet",amount:"Nominal",arg:"Argumen yang kamu pakai",saved:"Jumlah dihemat",won:"Menang",failed:"Gagal",how1t:"Ingatan yang persisten",how1:"Tagihan dan hasil negosiasi tinggal di disk Sprite, jadi agent mengingat sesudah tidur dan restart.",how2t:"Connector, bukan kunci",how2:"Setiap panggilan Pinecone lewat gateway Sprites. Kredensial tinggal di luar Sprite.",how3t:"Belajar dari hasil",how3:"Catat yang berhasil dan yang gagal. Argumen gagal tidak pernah disarankan dua kali.",foot:"Dibangun selama Hack-mas, 26 Desember 2026 sampai 1 Januari 2027. Satu file Python, pustaka standar saja.",recordBtn:"Registrar",buildBtn:"Construir mi caso",outcomeBtn:"Registrar resultado",prov:"Proveedor, p. ej. Internet",amount:"Importe",arg:"Argumento que usaste",saved:"Importe ahorrado",won:"Ganó",failed:"Falló",how1t:"Memoria persistente",how1:"Las facturas y resultados viven en el disco del Sprite, así el agente recuerda tras dormir y reiniciar.",how2t:"Conector, no claves",how2:"Cada llamada a Pinecone pasa por la pasarela de Sprites. La credencial queda fuera del Sprite.",how3t:"Aprende de resultados",how3:"Registra lo que funcionó y lo que no. Los argumentos fallidos nunca se sugieren dos veces.",foot:"Construido durante Hack-mas, del 26 de diciembre de 2026 al 1 de enero de 2027. Un archivo Python, solo biblioteca estándar.",recordBtn:"記録",buildBtn:"ケースを作成",outcomeBtn:"結果を記録",prov:"プロバイダ、例:インターネット",amount:"金額",arg:"使った主張",saved:"節約額",won:"成功",failed:"失敗",how1t:"持続する記憶",how1:"請求と交渉結果は Sprite のディスクに保存され、スリープや再起動後も覚えています。",how2t:"キーではなくコネクタ",how2:"Pinecone への呼び出しはすべて Sprites ゲートウェイ経由。認証情報は Sprite の外にあります。",how3t:"結果から学習",how3:"成功と失敗を記録。失敗した主張は二度と提案されません。",foot:"Hack-mas 期間中(2026年12月26日〜2027年1月1日)に構築。Python ファイル1つ、標準ライブラリのみ。"},sa:{title:"Ho Ho Bill Negotiator",lede:"Santa lives on this Sprite and remembers every bill on your list, naughty price hikes included. He checks it twice, then negotiates so your wallet stays merry.",record:"Leave a bill for Santa",recordP:"Stored in Santa's workshop on the Sprite disk and in Pinecone, through a Sprites connector. No provider key ever enters the sleigh.",build:"Ask Santa to negotiate",buildP:"Demo list loaded: Internet bills for October, November and December. Someone has been raising prices.",outcome:"Tell Santa how it went",outcomeP:"Santa learns. Arguments that landed you on the naughty list are never suggested twice.",press:"Press Build my case and Santa will check his list twice.",months:"months on the list",since:"since the sleigh left",last:"last month",recordBtn:"Leave it for Santa",buildBtn:"Build my case, Santa",outcomeBtn:"Tell Santa",prov:"Provider, e.g. Internet",amount:"Amount",arg:"Argument you used",saved:"Saved amount",won:"Merry win",failed:"Naughty fail",how1t:"Santa remembers",how1:"Bills and outcomes live in the workshop on the Sprite disk. Santa checks his list twice, even after sleep.",how2t:"Connector, not keys",how2:"Every Pinecone call rides the Sprites gateway. No key ever enters the sleigh.",how3t:"Learns from outcomes",how3:"Tell Santa what worked. Naughty arguments are never suggested twice.",foot:"Built during Hack-mas, 26 December 2026 to 1 January 2027. One Python file, standard library only. Ho ho ho."}};
+es:{title:"Negociador de Facturas",lede:"Un agente personal que vive en un Sprite, recuerda cada factura que registras, detecta aumentos de precio entre meses y construye tu caso de negociación desde ese historial.",record:"Registrar una factura",recordP:"Guardado en el disco del Sprite y en Pinecone, mediante un conector de Sprites. Ninguna clave entra en el Sprite.",build:"Construir un caso de negociación",buildP:"Historial de demostración cargado para probar el agente al instante.",outcome:"Registrar un resultado",outcomeP:"El agente aprende. Los argumentos fallidos nunca se sugieren dos veces.",press:"Pulsa Construir mi caso para ver al agente razonar desde su historial registrado.",months:"meses recordados",since:"desde que empezaste",last:"el mes pasado"},
+ja:{title:"請求交渉エージェント",lede:"Sprite 上に住むパーソナルエージェント。記録した請求をすべて覚え、月ごとの値上げを検出し、その履歴から交渉ケースを組み立てます。",record:"請求を記録",recordP:"Sprite のディスクと Pinecone に、Sprites コネクタ経由で保存。プロバイダのキーは Sprite に入りません。",build:"交渉ケースを作成",buildP:"デモ履歴を読み込み済み。すぐに試せます。",outcome:"交渉結果を記録",outcomeP:"エージェントは学習します。失敗した主張は二度と提案されません。",press:"「ケースを作成」を押すと、記録した履歴から推論します。",months:"か月分を記憶",since:"開始以来",last:"先月",recordBtn:"Record",buildBtn:"Build my case",outcomeBtn:"Record outcome",prov:"Provider, e.g. Internet",amount:"Amount",arg:"Argument you used",saved:"Saved amount",won:"Won",failed:"Failed",how1t:"Memory that persists",how1:"Bills and negotiation outcomes live on the Sprite disk, so the agent remembers after sleep and restart.",how2t:"Connector, not keys",how2:"Every Pinecone call goes through the Sprites gateway. The credential stays outside the Sprite.",how3t:"Learns from outcomes",how3:"Record what worked and what failed. Failed arguments are never suggested twice.",foot:"Built during Hack-mas, 26 December 2026 to 1 January 2027. One Python file, standard library only.",recordBtn:"Catat",buildBtn:"Susun kasusku",outcomeBtn:"Catat hasil",prov:"Provider, mis. Internet",amount:"Nominal",arg:"Argumen yang kamu pakai",saved:"Jumlah dihemat",won:"Menang",failed:"Gagal",how1t:"Ingatan yang persisten",how1:"Tagihan dan hasil negosiasi tinggal di disk Sprite, jadi agent mengingat sesudah tidur dan restart.",how2t:"Connector, bukan kunci",how2:"Setiap panggilan Pinecone lewat gateway Sprites. Kredensial tinggal di luar Sprite.",how3t:"Belajar dari hasil",how3:"Catat yang berhasil dan yang gagal. Argumen gagal tidak pernah disarankan dua kali.",foot:"Dibangun selama Hack-mas, 26 Desember 2026 sampai 1 Januari 2027. Satu file Python, pustaka standar saja.",recordBtn:"Registrar",buildBtn:"Construir mi caso",outcomeBtn:"Registrar resultado",prov:"Proveedor, p. ej. Internet",amount:"Importe",arg:"Argumento que usaste",saved:"Importe ahorrado",won:"Ganó",failed:"Falló",how1t:"Memoria persistente",how1:"Las facturas y resultados viven en el disco del Sprite, así el agente recuerda tras dormir y reiniciar.",how2t:"Conector, no claves",how2:"Cada llamada a Pinecone pasa por la pasarela de Sprites. La credencial queda fuera del Sprite.",how3t:"Aprende de resultados",how3:"Registra lo que funcionó y lo que no. Los argumentos fallidos nunca se sugieren dos veces.",foot:"Construido durante Hack-mas, del 26 de diciembre de 2026 al 1 de enero de 2027. Un archivo Python, solo biblioteca estándar.",recordBtn:"記録",buildBtn:"ケースを作成",outcomeBtn:"結果を記録",prov:"プロバイダ、例:インターネット",amount:"金額",arg:"使った主張",saved:"節約額",won:"成功",failed:"失敗",how1t:"持続する記憶",how1:"請求と交渉結果は Sprite のディスクに保存され、スリープや再起動後も覚えています。",how2t:"キーではなくコネクタ",how2:"Pinecone への呼び出しはすべて Sprites ゲートウェイ経由。認証情報は Sprite の外にあります。",how3t:"結果から学習",how3:"成功と失敗を記録。失敗した主張は二度と提案されません。",foot:"Hack-mas 期間中(2026年12月26日〜2027年1月1日)に構築。Python ファイル1つ、標準ライブラリのみ。",review:"Agent review",reviewSub:"The agent checks every provider on its own and flags what needs negotiating.",paste:"Paste a bill",pasteP:"Paste the text of a bill email or receipt. The agent reads the provider, month and amount itself.",pasteBtn:"Read and record",pastePh:"e.g. Your Internet bill for December 2026 is 135,000",provider:"Provider settings",providerP:"Due day and a competitor offer. The agent flags bills due this week and names the competitor price in your script.",save:"Save",copy:"Copy script",download:"Download case",dueIn:"due in",nothingUrgent:"Nothing urgent.",dueNow:"due soon, review now.",totalSaved:"Total saved so far",review:"Revisión del agente",reviewSub:"El agente revisa cada proveedor por su cuenta y marca lo que hay que negociar.",paste:"Pegar una factura",pasteP:"Pega el texto de un correo o recibo. El agente lee el proveedor, el mes y el importe.",pasteBtn:"Leer y registrar",pastePh:"p. ej. Tu factura de Internet de diciembre de 2026 es 135.000",provider:"Ajustes del proveedor",providerP:"Día de vencimiento y oferta de un competidor. El agente marca las facturas que vencen esta semana y nombra el precio rival en tu guion.",save:"Guardar",copy:"Copiar guion",download:"Descargar caso",dueIn:"vence en",nothingUrgent:"Nada urgente.",dueNow:"vence pronto, revísalo ahora.",totalSaved:"Total ahorrado hasta ahora",review:"エージェントレビュー",reviewSub:"エージェントが各プロバイダを自分で確認し、交渉が必要なものを知らせます。",paste:"請求を貼り付け",pasteP:"請求メールや領収書のテキストを貼り付けてください。プロバイダ、月、金額をエージェントが読み取ります。",pasteBtn:"読み取って記録",pastePh:"例:2026年12月のインターネット請求は135,000です",provider:"プロバイダ設定",providerP:"支払日と競合のオファー。今週期限の請求を知らせ、スクリプトに競合価格を入れます。",save:"保存",copy:"スクリプトをコピー",download:"ケースをダウンロード",dueIn:"期限まで",nothingUrgent:"緊急のものはありません。",dueNow:"期限が近いです。今すぐ確認してください。",totalSaved:"これまでの節約合計"},sa:{title:"Ho Ho Bill Negotiator",lede:"Santa lives on this Sprite and remembers every bill on your list, naughty price hikes included. He checks it twice, then negotiates so your wallet stays merry.",record:"Leave a bill for Santa",recordP:"Stored in Santa's workshop on the Sprite disk and in Pinecone, through a Sprites connector. No provider key ever enters the sleigh.",build:"Ask Santa to negotiate",buildP:"Demo list loaded: Internet bills for October, November and December. Someone has been raising prices.",outcome:"Tell Santa how it went",outcomeP:"Santa learns. Arguments that landed you on the naughty list are never suggested twice.",press:"Press Build my case and Santa will check his list twice.",months:"months on the list",since:"since the sleigh left",last:"last month",recordBtn:"Leave it for Santa",buildBtn:"Build my case, Santa",outcomeBtn:"Tell Santa",prov:"Provider, e.g. Internet",amount:"Amount",arg:"Argument you used",saved:"Saved amount",won:"Merry win",failed:"Naughty fail",how1t:"Santa remembers",how1:"Bills and outcomes live in the workshop on the Sprite disk. Santa checks his list twice, even after sleep.",how2t:"Connector, not keys",how2:"Every Pinecone call rides the Sprites gateway. No key ever enters the sleigh.",how3t:"Learns from outcomes",how3:"Tell Santa what worked. Naughty arguments are never suggested twice.",foot:"Built during Hack-mas, 26 December 2026 to 1 January 2027. One Python file, standard library only. Ho ho ho.",review:"Agent review",reviewSub:"The agent checks every provider on its own and flags what needs negotiating.",paste:"Paste a bill",pasteP:"Paste the text of a bill email or receipt. The agent reads the provider, month and amount itself.",pasteBtn:"Read and record",pastePh:"e.g. Your Internet bill for December 2026 is 135,000",provider:"Provider settings",providerP:"Due day and a competitor offer. The agent flags bills due this week and names the competitor price in your script.",save:"Save",copy:"Copy script",download:"Download case",dueIn:"due in",nothingUrgent:"Nothing urgent.",dueNow:"due soon, review now.",totalSaved:"Total saved so far"}};
 let L='en',prevLang='en',santaOn=false;
 function toggleSanta(){santaOn=!santaOn;
 if(santaOn){prevLang=lang.value;setLang('sa');
@@ -303,10 +312,14 @@ santaBtn.style.background='#fff';santaBtn.style.color='#16161a';santaBtn.style.b
 document.body.style.background='#fafaf8'}}
 function setLang(v){L=v;let t=T[v];document.querySelector('h1').textContent=t.title;
 document.querySelector('.lede').textContent=t.lede;
-let cards=document.querySelectorAll('.card');
-cards[0].querySelector('h3').textContent=t.record;cards[0].querySelector('p').textContent=t.recordP;
-cards[1].querySelector('h3').textContent=t.build;cards[1].querySelector('p').textContent=t.buildP;
-cards[2].querySelector('h3').textContent=t.outcome;cards[2].querySelector('p').textContent=t.outcomeP;
+tReview.textContent=t.review;tReviewSub.textContent=t.reviewSub;
+tPaste.textContent=t.paste;tPasteP.textContent=t.pasteP;pb.textContent=t.pasteBtn;
+tRecord.textContent=t.record;tRecordP.textContent=t.recordP;
+tBuild.textContent=t.build;tBuildP.textContent=t.buildP;
+tProvider.textContent=t.provider;tProviderP.textContent=t.providerP;psb.textContent=t.save;
+tOutcome.textContent=t.outcome;tOutcomeP.textContent=t.outcomeP;
+copyBtn.textContent=t.copy;dlBtn.textContent=t.download;
+paste.placeholder=t.pastePh;loadReview();
 out.textContent=t.press;document.documentElement.lang=v;
 rb.textContent=t.recordBtn;nb.textContent=t.buildBtn;ob.textContent=t.outcomeBtn;
 p.placeholder=t.prov;a.placeholder=t.amount;oa.placeholder=t.arg;os.placeholder=t.saved;
@@ -323,21 +336,22 @@ async function add(){rb.disabled=true;let d=await post('/bill',{provider:p.value
 out.textContent='Recorded. Pinecone memory: '+(d.pinecone?'saved':'unavailable')+'. Months on record: '+d.analysis.months+'.'}
 async function neg(){nb.disabled=true;out.textContent='Building your case from history...';let d=await post('/negotiate',{provider:np.value});nb.disabled=false;
 let a=d.analysis;stats.innerHTML=a.months>1?'<div class=stats><div><b>'+a.months+'</b><span>months remembered</span></div><div><b class=up>+'+a.total_change_pct+'%</b><span>since you started</span></div><div><b class=up>+'+a.change_pct+'%</b><span>last month</span></div></div>':'';
-out.textContent=d.script;let h=d.history||[];let mx=Math.max(...h.map(x=>x.amount),1);
+out.textContent=d.script+(d.notes&&d.notes.length?'\n\nAgent notes (not part of the script):\n'+d.notes.join('\n'):'');copyBtn.disabled=false;dlBtn.disabled=false;let h=d.history||[];let mx=Math.max(...h.map(x=>x.amount),1);
 chart.innerHTML=h.length?'<div class=bars>'+h.map((x,i)=>'<div class="bar'+(i==h.length-1?' hot':'')+'"><b>'+Math.round(x.amount/1000)+'k'+'</b><i style="height:'+Math.round(x.amount/mx*84)+'px"></i><span>'+x.month+'</span></div>').join('')+'</div>':''}
 async function outcome(){ob.disabled=true;await post('/outcome',{provider:op.value,argument:oa.value,outcome:oo.value,saved:+os.value||0});ob.disabled=false;
 out.textContent='Outcome recorded. Build the case again to see what the agent learned.'}
 async function loadReview(){let r=await fetch('/review');let d=await r.json();
 let rows=d.providers.map(a=>'<div style="display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid #eee"><div><b>'+a.provider+'</b> <span style="color:#6b6b76">'+(a.months||0)+' months</span>'+(a.anomaly?' <span style="color:#b3261e;font-weight:600">anomaly</span>':'')+(a.due_in_days!==undefined&&a.due_in_days<=7?' <span style="color:#b3261e;font-weight:600">due in '+a.due_in_days+'d</span>':'')+'</div><div style="text-align:right"><b class="'+(a.change_pct>0?'up':'')+'">'+(a.change_pct!==undefined?(a.change_pct>0?'+':'')+a.change_pct+'%':'')+'</b> <span style="color:#6b6b76">'+a.status+(a.forecast_next?' · next ~'+Math.round(a.forecast_next/1000)+'k':'')+'</span></div></div>').join('');
-reviewOut.innerHTML=rows+'<p style="margin:14px 0 0;color:#44444e">'+(d.alerts.length?'Needs negotiating: <b>'+d.alerts.join(', ')+'</b>.':'Nothing urgent.')+' Total saved so far: <b>'+d.total_saved.toLocaleString()+'</b>.</p>'}
+let t=T[L];let urgent=d.due_soon&&d.due_soon.length;
+reviewOut.innerHTML=rows+'<p style="margin:14px 0 0;color:#44444e">'+(d.alerts.length?'Needs negotiating: <b>'+d.alerts.join(', ')+'</b>. ':urgent?'<b>'+d.due_soon.join(', ')+'</b> '+t.dueNow+' ':t.nothingUrgent+' ')+t.totalSaved+': <b>'+d.total_saved.toLocaleString()+'</b>.</p>'}
 loadReview();
 async function saveProvider(){psb.disabled=true;
 await post('/provider',{provider:pp.value,due_day:+pd.value||null,competitor:pc.value||null,competitor_price:+pcp.value||null});
 providerOut.textContent='Saved. The review above now watches the due date.';
 psb.disabled=false;loadReview()}
-function copyScript(){navigator.clipboard.writeText(out.textContent);
+function copyScript(){navigator.clipboard.writeText(out.textContent.split('\n\nAgent notes')[0]);
 copyBtn.textContent='Copied';setTimeout(()=>copyBtn.textContent='Copy script',1500)}
-function downloadCase(){let blob=new Blob([out.textContent],{type:'text/plain'});
+function downloadCase(){let blob=new Blob([out.textContent.split('\n\nAgent notes')[0]],{type:'text/plain'});
 let a=document.createElement('a');a.href=URL.createObjectURL(blob);
 a.download='negotiation-case.txt';a.click()}
 async function parsePaste(){pb.disabled=true;parseOut.textContent='Reading...';
@@ -403,7 +417,7 @@ class H(BaseHTTPRequestHandler):
             row = c.execute("SELECT competitor, competitor_price FROM providers "
                             "WHERE provider=?", (data["provider"],)).fetchone()
             comp = (row[0], row[1]) if row else (None, None)
-            return self.send_json({"analysis": a, "script": script(a, *comp), "history": history(c, data["provider"]),
+            return self.send_json({"analysis": a, "script": script(a, *comp), "notes": internal_notes(a), "history": history(c, data["provider"]),
                                    "recalled": _safe_recall(data["provider"])})
         if self.path == "/outcome":
             c.execute("INSERT INTO negotiations(provider,argument,outcome,saved,created) VALUES(?,?,?,?,?)",
