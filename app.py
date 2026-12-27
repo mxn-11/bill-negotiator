@@ -30,6 +30,9 @@ def db():
     c.execute("""CREATE TABLE IF NOT EXISTS bills(
       id INTEGER PRIMARY KEY, provider TEXT, month TEXT, amount REAL,
       currency TEXT DEFAULT 'IDR', note TEXT, created TEXT)""")
+    c.execute("""CREATE TABLE IF NOT EXISTS providers(
+      provider TEXT PRIMARY KEY, due_day INTEGER, competitor TEXT,
+      competitor_price REAL)""")
     c.execute("""CREATE TABLE IF NOT EXISTS negotiations(
       id INTEGER PRIMARY KEY, provider TEXT, argument TEXT, outcome TEXT,
       saved REAL DEFAULT 0, created TEXT)""")
@@ -178,11 +181,25 @@ def review(c):
         if a["status"] == "negotiate now":
             alerts.append(prov)
         items.append(a)
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    for it in items:
+        row = c.execute("SELECT due_day, competitor, competitor_price FROM providers "
+                        "WHERE provider=?", (it["provider"],)).fetchone()
+        if row and row[0]:
+            due = today.replace(day=min(row[0], 28))
+            if due < today:
+                due = (due + datetime.timedelta(days=32)).replace(day=min(row[0], 28))
+            it["due_in_days"] = (due - today).days
+            it["due_date"] = due.isoformat()
+        if row and row[1]:
+            it["competitor"] = row[1]; it["competitor_price"] = row[2]
+    due_soon = [i["provider"] for i in items if i.get("due_in_days", 99) <= 7]
     items.sort(key=lambda x: -x.get("change_pct", 0))
-    return {"providers": items, "alerts": alerts, "total_saved": total_saved,
+    return {"providers": items, "alerts": alerts, "due_soon": due_soon,
+            "total_saved": total_saved,
             "checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
 
-def script(a):
+def script(a, competitor=None, competitor_price=None):
     if a.get("months", 0) < 2:
         return "Record at least two months first. I negotiate from history, not from vibes."
     lines = [
@@ -192,6 +209,9 @@ def script(a):
         "I am not asking for a favour. I am asking to keep the price I signed up for, "
         "or I will move to a competitor this week.",
     ]
+    if competitor and competitor_price:
+        lines.insert(3, f"{competitor} offers me the same service for "
+                        f"{competitor_price:,.0f}. Match it and I stay.")
     if a["failed_arguments"]:
         lines.append("Note to self, do not reuse: " + "; ".join(a["failed_arguments"]))
     if a["won_count"]:
@@ -243,7 +263,17 @@ style="padding:12px 16px;border-radius:999px;border:1px solid #d8d8d2;background
 <input id=a placeholder="Amount" type=number><button id=rb onclick=add()>Record</button></div></div>
 <div class=card><h3>Build a negotiation case</h3><p>Demo history is loaded: Internet bills for October, November and December.</p>
 <div class=row><input id=np placeholder="Provider" value="Internet"><button id=nb onclick=neg()>Build my case</button></div>
-<div id=stats></div><div id=chart></div><pre id=out>Press Build my case to see the agent reason from three months of history.</pre></div>
+<div id=stats></div><div id=chart></div><div class=row style="margin-top:14px">
+<button id=copyBtn onclick=copyScript()>Copy script</button>
+<button id=dlBtn onclick=downloadCase() style="background:#fff;color:#16161a;border:1px solid #d8d8d2">Download case</button></div>
+<pre id=out>Press Build my case to see the agent reason from three months of history.</pre></div>
+<div class=card><h3>Provider settings</h3>
+<p>Due day and a competitor offer. The agent flags bills due this week and names the competitor price in your script.</p>
+<div class=row><input id=pp placeholder="Provider" value="Internet">
+<input id=pd placeholder="Due day (1-28)" type=number min=1 max=28>
+<input id=pc placeholder="Competitor name"><input id=pcp placeholder="Competitor price" type=number>
+<button id=psb onclick=saveProvider()>Save</button></div>
+<p id=providerOut style="margin:12px 0 0;color:#44444e"></p></div>
 <div class=card><h3>Record a negotiation outcome</h3><p>The agent learns. Failed arguments are never suggested twice.</p>
 <div class=row><input id=op placeholder="Provider" value="Internet"><input id=oa placeholder="Argument you used">
 <select id=oo><option value=won>Won</option><option value=failed>Failed</option></select>
@@ -298,9 +328,18 @@ chart.innerHTML=h.length?'<div class=bars>'+h.map((x,i)=>'<div class="bar'+(i==h
 async function outcome(){ob.disabled=true;await post('/outcome',{provider:op.value,argument:oa.value,outcome:oo.value,saved:+os.value||0});ob.disabled=false;
 out.textContent='Outcome recorded. Build the case again to see what the agent learned.'}
 async function loadReview(){let r=await fetch('/review');let d=await r.json();
-let rows=d.providers.map(a=>'<div style="display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid #eee"><div><b>'+a.provider+'</b> <span style="color:#6b6b76">'+(a.months||0)+' months</span>'+(a.anomaly?' <span style="color:#b3261e;font-weight:600">anomaly</span>':'')+'</div><div style="text-align:right"><b class="'+(a.change_pct>0?'up':'')+'">'+(a.change_pct!==undefined?(a.change_pct>0?'+':'')+a.change_pct+'%':'')+'</b> <span style="color:#6b6b76">'+a.status+(a.forecast_next?' · next ~'+Math.round(a.forecast_next/1000)+'k':'')+'</span></div></div>').join('');
+let rows=d.providers.map(a=>'<div style="display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid #eee"><div><b>'+a.provider+'</b> <span style="color:#6b6b76">'+(a.months||0)+' months</span>'+(a.anomaly?' <span style="color:#b3261e;font-weight:600">anomaly</span>':'')+(a.due_in_days!==undefined&&a.due_in_days<=7?' <span style="color:#b3261e;font-weight:600">due in '+a.due_in_days+'d</span>':'')+'</div><div style="text-align:right"><b class="'+(a.change_pct>0?'up':'')+'">'+(a.change_pct!==undefined?(a.change_pct>0?'+':'')+a.change_pct+'%':'')+'</b> <span style="color:#6b6b76">'+a.status+(a.forecast_next?' · next ~'+Math.round(a.forecast_next/1000)+'k':'')+'</span></div></div>').join('');
 reviewOut.innerHTML=rows+'<p style="margin:14px 0 0;color:#44444e">'+(d.alerts.length?'Needs negotiating: <b>'+d.alerts.join(', ')+'</b>.':'Nothing urgent.')+' Total saved so far: <b>'+d.total_saved.toLocaleString()+'</b>.</p>'}
 loadReview();
+async function saveProvider(){psb.disabled=true;
+await post('/provider',{provider:pp.value,due_day:+pd.value||null,competitor:pc.value||null,competitor_price:+pcp.value||null});
+providerOut.textContent='Saved. The review above now watches the due date.';
+psb.disabled=false;loadReview()}
+function copyScript(){navigator.clipboard.writeText(out.textContent);
+copyBtn.textContent='Copied';setTimeout(()=>copyBtn.textContent='Copy script',1500)}
+function downloadCase(){let blob=new Blob([out.textContent],{type:'text/plain'});
+let a=document.createElement('a');a.href=URL.createObjectURL(blob);
+a.download='negotiation-case.txt';a.click()}
 async function parsePaste(){pb.disabled=true;parseOut.textContent='Reading...';
 let d=await post('/parse',{text:paste.value});
 if(!d.amount){parseOut.textContent='Could not find an amount in that text. Check it and try again.';pb.disabled=false;return}
@@ -350,9 +389,21 @@ class H(BaseHTTPRequestHandler):
             return self.send_json({"recorded": True, "pinecone": ok, "stored_locally": True,
                 "memory_mode": "full" if ok else "local-only",
                                    "analysis": analyze(c, data["provider"])})
+        if self.path == "/provider":
+            c.execute("INSERT INTO providers(provider,due_day,competitor,competitor_price) "
+                      "VALUES(?,?,?,?) ON CONFLICT(provider) DO UPDATE SET "
+                      "due_day=excluded.due_day, competitor=excluded.competitor, "
+                      "competitor_price=excluded.competitor_price",
+                      (data["provider"], data.get("due_day"), data.get("competitor"),
+                       data.get("competitor_price")))
+            c.commit()
+            return self.send_json({"saved": True})
         if self.path == "/negotiate":
             a = analyze(c, data["provider"])
-            return self.send_json({"analysis": a, "script": script(a), "history": history(c, data["provider"]),
+            row = c.execute("SELECT competitor, competitor_price FROM providers "
+                            "WHERE provider=?", (data["provider"],)).fetchone()
+            comp = (row[0], row[1]) if row else (None, None)
+            return self.send_json({"analysis": a, "script": script(a, *comp), "history": history(c, data["provider"]),
                                    "recalled": _safe_recall(data["provider"])})
         if self.path == "/outcome":
             c.execute("INSERT INTO negotiations(provider,argument,outcome,saved,created) VALUES(?,?,?,?,?)",
