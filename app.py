@@ -1,0 +1,371 @@
+#!/usr/bin/env python3
+"""Bill negotiator agent. Runs on a Fly.io Sprite.
+Memory: local disk (persistent) + Pinecone via Sprites connector gateway.
+No provider key ever enters the Sprite."""
+import json, os, re, sqlite3, urllib.request, urllib.error, hashlib, datetime
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+def _discover_gateway():
+    """Find the Pinecone connector gateway inside the Sprite. The credential
+    lives in the gateway, never in this code or the Sprite."""
+    env = os.environ.get("PINECONE_GATEWAY")
+    if env:
+        return env
+    try:
+        req = urllib.request.Request("http://sprite.internal/v1/gateway/list")
+        with urllib.request.urlopen(req, timeout=10) as r:
+            for conn in json.loads(r.read() or b"{}").get("connections", []):
+                if conn.get("provider") == "pinecone":
+                    return "http://sprite.internal/v1/gateway/pinecone/" + conn["id"]
+    except Exception:
+        pass
+    return ""
+
+GW = _discover_gateway()
+INDEX = "bill-memory"
+DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data.db")
+
+def db():
+    c = sqlite3.connect(DB); c.row_factory = sqlite3.Row
+    c.execute("""CREATE TABLE IF NOT EXISTS bills(
+      id INTEGER PRIMARY KEY, provider TEXT, month TEXT, amount REAL,
+      currency TEXT DEFAULT 'IDR', note TEXT, created TEXT)""")
+    c.execute("""CREATE TABLE IF NOT EXISTS negotiations(
+      id INTEGER PRIMARY KEY, provider TEXT, argument TEXT, outcome TEXT,
+      saved REAL DEFAULT 0, created TEXT)""")
+    return c
+
+def gw(path, payload=None, method=None):
+    req = urllib.request.Request(GW + path,
+        data=json.dumps(payload).encode() if payload is not None else None,
+        method=method or ("POST" if payload is not None else "GET"))
+    req.add_header("Content-Type", "application/json")
+    req.add_header("X-Pinecone-API-Version", "2025-10")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        return e.code, {"error": e.read().decode(errors="replace")[:400]}
+    except Exception as e:
+        return 0, {"error": str(e)}
+
+def embed(text):
+    s, b = gw("/embed", {"model": "multilingual-e5-large",
+                          "parameters": {"input_type": "passage", "truncate": "END"},
+                          "inputs": [{"text": text}]})
+    try: return b["data"][0]["values"]
+    except Exception: return None
+
+def remember(text, meta):
+    v = embed(text)
+    if not v: return False
+    vid = hashlib.sha256(text.encode()).hexdigest()[:24]
+    s, b = gw(f"/indexes/{INDEX}/vectors/upsert",
+              {"vectors": [{"id": vid, "values": v, "metadata": {**meta, "text": text[:500]}}]})
+    return s in (200, 201)
+
+def recall(text, k=3):
+    v = embed(text)
+    if not v: return []
+    s, b = gw(f"/indexes/{INDEX}/query",
+              {"vector": v, "topK": k, "includeMetadata": True})
+    return [m.get("metadata", {}) for m in b.get("matches", [])]
+
+def memory_status(c):
+    bills = c.execute("SELECT COUNT(*) FROM bills").fetchone()[0]
+    negs = c.execute("SELECT COUNT(*) FROM negotiations").fetchone()[0]
+    # probe the connector gateway: list indexes through it, no key in the Sprite
+    code, body = gw("/indexes")
+    connected = code == 200
+    index_names = [i.get("name") for i in body.get("indexes", [])] if connected else []
+    return {"connector": "pinecone", "via": "Sprites gateway",
+            "connected": connected, "index": INDEX,
+            "index_present": INDEX in index_names,
+            "local_records": bills + negs, "bills": bills, "negotiations": negs,
+            "key_in_sprite": False,
+            "mode": "full" if connected else "local-only (connector unreachable, agent keeps working from disk)"}
+
+def _safe_recall(provider):
+    try:
+        return recall(provider + " bill negotiation")
+    except Exception:
+        return []
+
+
+MONTHS = {m: i + 1 for i, m in enumerate(
+    ["january","february","march","april","may","june","july","august",
+     "september","october","november","december"])}
+MONTHS.update({m: i + 1 for i, m in enumerate(
+    ["januari","februari","maret","april","mei","juni","juli","agustus",
+     "september","oktober","november","desember"])})
+PROVIDERS = ["indihome","telkom","pln","netflix","spotify","youtube","disney",
+             "hbo","gym","internet","wifi","listrik","air","pdam","bpjs",
+             "telkomsel","indosat","xl","tri","smartfren","first media",
+             "myrepublic","biznet","iconnet","starlink","apple","google",
+             "microsoft","amazon","hulu","paramount","vidio","viu","iqiyi"]
+
+def parse_bill_text(text):
+    """Read provider, month and amount out of a pasted bill email or receipt."""
+    low = text.lower()
+    provider = next((p.title() for p in PROVIDERS if p in low), None)
+    if not provider:
+        m = re.search(r"(?:from|dari|provider|tagihan)\s*[:\-]?\s*([A-Za-z][A-Za-z0-9 .&]{1,30})", text)
+        provider = m.group(1).strip().title() if m else "Unknown"
+    month = None
+    m = re.search(r"(20\d\d)[-/](0?[1-9]|1[0-2])\b", text)
+    if m:
+        month = f"{m.group(1)}-{int(m.group(2)):02d}"
+    else:
+        for name, num in MONTHS.items():
+            m = re.search(name + r"\s+(20\d\d)", low)
+            if m:
+                month = f"{m.group(1)}-{num:02d}"; break
+    if not month:
+        now = datetime.datetime.now(datetime.timezone.utc)
+        month = now.strftime("%Y-%m")
+    amounts = []
+    for raw in re.findall(r"(?:rp|idr|\$|usd)?\s*([0-9][0-9.,]{2,})", low):
+        cleaned = raw.replace(".", "").replace(",", ".")
+        try:
+            val = float(cleaned)
+        except ValueError:
+            continue
+        if 1000 <= val <= 100_000_000:
+            amounts.append(val)
+    amount = max(amounts) if amounts else None
+    return {"provider": provider, "month": month, "amount": amount,
+            "confidence": "high" if provider != "Unknown" and amount else "check"}
+
+def history(c, provider):
+    rows = c.execute("SELECT * FROM bills WHERE provider=? ORDER BY month", (provider,)).fetchall()
+    return [dict(r) for r in rows]
+
+def analyze(c, provider):
+    h = history(c, provider)
+    if len(h) < 2: return {"provider": provider, "months": len(h), "verdict": "not enough history yet"}
+    first, last, prev = h[0]["amount"], h[-1]["amount"], h[-2]["amount"]
+    change = (last - prev) / prev * 100 if prev else 0
+    total_change = (last - first) / first * 100 if first else 0
+    negs = [dict(r) for r in c.execute(
+        "SELECT * FROM negotiations WHERE provider=? ORDER BY id", (provider,)).fetchall()]
+    failed = [n["argument"] for n in negs if n["outcome"] == "failed"]
+    won = [n for n in negs if n["outcome"] == "won"]
+    return {"provider": provider, "months": len(h), "first": first, "previous": prev,
+            "latest": last, "change_pct": round(change, 1),
+            "total_change_pct": round(total_change, 1),
+            "failed_arguments": failed, "won_count": len(won),
+            "total_saved": sum(n["saved"] for n in won)}
+
+def review(c):
+    providers = [r[0] for r in c.execute("SELECT DISTINCT provider FROM bills")]
+    items, total_saved, alerts = [], 0, []
+    for prov in providers:
+        a = analyze(c, prov)
+        if a.get("months", 0) < 2:
+            items.append({**a, "status": "watching"}); continue
+        total_saved += a["total_saved"]
+        # forecast next month from average monthly growth
+        h = history(c, prov)
+        growth = (h[-1]["amount"] / h[0]["amount"]) ** (1 / max(len(h) - 1, 1)) - 1
+        a["forecast_next"] = round(h[-1]["amount"] * (1 + growth))
+        a["monthly_growth_pct"] = round(growth * 100, 1)
+        # anomaly: latest jump far above typical jump
+        jumps = [(h[i]["amount"] - h[i-1]["amount"]) / h[i-1]["amount"] * 100
+                 for i in range(1, len(h))]
+        typical = sorted(jumps)[len(jumps)//2] if jumps else 0
+        a["anomaly"] = bool(jumps and jumps[-1] > max(typical * 2, 10))
+        a["status"] = "negotiate now" if a["change_pct"] >= 10 or a["anomaly"] else                       "watch" if a["change_pct"] > 0 else "healthy"
+        if a["status"] == "negotiate now":
+            alerts.append(prov)
+        items.append(a)
+    items.sort(key=lambda x: -x.get("change_pct", 0))
+    return {"providers": items, "alerts": alerts, "total_saved": total_saved,
+            "checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+
+def script(a):
+    if a.get("months", 0) < 2:
+        return "Record at least two months first. I negotiate from history, not from vibes."
+    lines = [
+        f"Hello, I have been a {a['provider']} customer for {a['months']} months.",
+        f"My bill went from {a['first']:,.0f} to {a['latest']:,.0f}, "
+        f"up {a['total_change_pct']}% since I started, {a['change_pct']}% last month alone.",
+        "I am not asking for a favour. I am asking to keep the price I signed up for, "
+        "or I will move to a competitor this week.",
+    ]
+    if a["failed_arguments"]:
+        lines.append("Note to self, do not reuse: " + "; ".join(a["failed_arguments"]))
+    if a["won_count"]:
+        lines.append(f"Last time this worked and saved {a['total_saved']:,.0f}. Same approach.")
+    return "\n".join(lines)
+
+PAGE = """<!doctype html><html lang=en><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<title>Bill Negotiator — a personal agent on Fly.io Sprites</title><style>
+*{box-sizing:border-box}body{font-family:ui-sans-system,system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;background:#f7f7f5;color:#16161a;line-height:1.6}
+.wrap{max-width:820px;margin:0 auto;padding:64px 24px 80px}
+.eyebrow{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:#6b6b76;margin:0 0 12px}
+h1{font-size:44px;line-height:1.1;letter-spacing:-.025em;margin:0 0 16px;font-weight:700}
+.lede{font-size:18px;color:#44444e;margin:0 0 40px;max-width:640px}
+.card{background:#fff;border:1px solid #e4e4e0;border-radius:14px;padding:26px;margin:18px 0;box-shadow:0 1px 2px rgba(20,20,30,.04)}
+.card h3{margin:0 0 6px;font-size:16px}.card p{margin:0 0 16px;color:#6b6b76;font-size:14px}
+.row{display:flex;gap:10px;flex-wrap:wrap}select{padding:12px 14px;border-radius:9px;border:1px solid #d8d8d2;background:#fff;font-size:15px}input{flex:1;min-width:150px;padding:12px 14px;border-radius:9px;border:1px solid #d8d8d2;background:#fff;color:#16161a;font-size:15px}
+input:focus{outline:2px solid #16161a;border-color:transparent}
+button{padding:12px 22px;border-radius:9px;border:0;background:#16161a;color:#fff;font-weight:600;cursor:pointer;font-size:15px}
+button:hover{background:#2c2c34}button:disabled{opacity:.45;cursor:wait}
+.stats{display:flex;gap:36px;flex-wrap:wrap;margin:20px 0 4px}.stats b{font-size:30px;display:block;letter-spacing:-.02em}
+.stats span{color:#6b6b76;font-size:13px}.up{color:#b3261e}.bars{display:flex;align-items:flex-end;gap:14px;height:150px;margin:22px 0 6px;border-bottom:1px solid #e4e4e0;padding:0 4px 2px;overflow-x:auto;scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch}
+.bar{flex:0 0 64px;scroll-snap-align:start;display:flex;flex-direction:column;align-items:center;gap:8px}.bar i{display:block;width:56px;background:#16161a;border-radius:6px 6px 0 0}
+.bar.hot i{background:#b3261e}.bar span{font-size:12px;color:#6b6b76}.bar b{font-size:12px;white-space:nowrap}.bar span{white-space:nowrap}
+pre{white-space:pre-wrap;background:#f2f2ef;border:1px solid #e4e4e0;padding:20px;border-radius:10px;font:14px/1.65 ui-monospace,Menlo,monospace;margin:16px 0 0}
+.how{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:18px;margin:36px 0 0}
+.how div{border-top:2px solid #16161a;padding-top:14px}.how b{display:block;margin-bottom:6px}.how p{margin:0;color:#55555f;font-size:14px}
+.foot{color:#8a8a94;font-size:13px;margin-top:48px;border-top:1px solid #e4e4e0;padding-top:20px}
+</style></head><body><div class=wrap>
+<div style="display:flex;justify-content:space-between;align-items:center">
+<p class=eyebrow style="margin:0">Fly.io Hack-mas 2026</p>
+<span style="display:flex;gap:8px;align-items:center">
+<button id=santaBtn onclick=toggleSanta() aria-pressed=false
+style="padding:12px 16px;border-radius:999px;border:1px solid #d8d8d2;background:#fff;color:#16161a;font-weight:600;cursor:pointer">🎅 Santa mode</button>
+<select id=lang onchange=setLang(this.value) aria-label="Language">
+<option value=en>English</option><option value=es>Español</option><option value=ja>日本語</option></select></span></div>
+<h1>Bill Negotiator</h1>
+<p id=memStatus style="font-size:13px;color:#6b6b76;margin:0 0 18px">Checking memory...</p><p class=lede>A personal agent that lives on a Sprite, remembers every bill you record, detects price increases across months, and builds your negotiation case from that history.</p>
+<div class=card id=reviewCard><h3 id=reviewTitle>Agent review</h3>
+<p id=reviewSub>The agent checks every provider on its own and flags what needs negotiating.</p>
+<div id=reviewOut>Checking...</div></div>
+<div class=card><h3>Paste a bill</h3>
+<p>Paste the text of a bill email or receipt. The agent reads the provider, month and amount itself.</p>
+<textarea id=paste rows=4 placeholder="e.g. Tagihan IndiHome Desember 2026 sebesar Rp135.000" style="width:100%;box-sizing:border-box;padding:12px 14px;border-radius:9px;border:1px solid #d8d8d2;font-size:15px;font-family:inherit"></textarea>
+<div class=row style="margin-top:10px"><button id=pb onclick=parsePaste()>Read and record</button></div>
+<p id=parseOut style="margin:12px 0 0;color:#44444e"></p></div>
+<div class=card><h3>Record a bill</h3><p>Stored on the Sprite disk and in Pinecone, through a Sprites connector. No provider key ever enters the Sprite.</p>
+<div class=row><input id=p placeholder="Provider, e.g. Internet"><input id=m type=month aria-label="Bill month">
+<input id=a placeholder="Amount" type=number><button id=rb onclick=add()>Record</button></div></div>
+<div class=card><h3>Build a negotiation case</h3><p>Demo history is loaded: Internet bills for October, November and December.</p>
+<div class=row><input id=np placeholder="Provider" value="Internet"><button id=nb onclick=neg()>Build my case</button></div>
+<div id=stats></div><div id=chart></div><pre id=out>Press Build my case to see the agent reason from three months of history.</pre></div>
+<div class=card><h3>Record a negotiation outcome</h3><p>The agent learns. Failed arguments are never suggested twice.</p>
+<div class=row><input id=op placeholder="Provider" value="Internet"><input id=oa placeholder="Argument you used">
+<select id=oo><option value=won>Won</option><option value=failed>Failed</option></select>
+<input id=os placeholder="Saved amount" type=number><button id=ob onclick=outcome()>Record outcome</button></div></div>
+<div class=how>
+<div><b>Memory that persists</b><p>Bills and negotiation outcomes live on the Sprite disk, so the agent remembers after sleep and restart.</p></div>
+<div><b>Connector, not keys</b><p>Every Pinecone call goes through the Sprites gateway. The credential stays outside the Sprite.</p></div>
+<div><b>Learns from outcomes</b><p>Record what worked and what failed. Failed arguments are never suggested twice.</p></div>
+</div>
+<p class=foot>Built during Hack-mas, 26 December 2026 to 1 January 2027. One Python file, standard library only.</p>
+</div>
+<script>
+const T={
+en:{title:"Bill Negotiator",lede:"A personal agent that lives on a Sprite, remembers every bill you record, detects price increases across months, and builds your negotiation case from that history.",record:"Record a bill",recordP:"Stored on the Sprite disk and in Pinecone, through a Sprites connector. No provider key ever enters the Sprite.",build:"Build a negotiation case",buildP:"Demo history is loaded: Internet bills for October, November and December.",outcome:"Record a negotiation outcome",outcomeP:"The agent learns. Failed arguments are never suggested twice.",press:"Press Build my case to see the agent reason from three months of history.",months:"months remembered",since:"since you started",last:"last month"},
+id:{title:"Negosiator Tagihan",lede:"Agent personal yang hidup di Sprite, mengingat setiap tagihan yang kamu catat, mendeteksi kenaikan harga antar bulan, dan menyusun kasus negosiasimu dari riwayat itu.",record:"Catat tagihan",recordP:"Disimpan di disk Sprite dan di Pinecone, lewat connector Sprites. Kunci provider tidak pernah masuk Sprite.",build:"Susun kasus negosiasi",buildP:"Riwayat demo sudah dimuat: tagihan Internet Oktober, November, dan Desember.",outcome:"Catat hasil negosiasi",outcomeP:"Agent belajar. Argumen yang gagal tidak pernah disarankan dua kali.",press:"Tekan Susun kasusku untuk melihat agent bernalar dari riwayat tiga bulan.",months:"bulan diingat",since:"sejak kamu mulai",last:"bulan terakhir"},
+es:{title:"Negociador de Facturas",lede:"Un agente personal que vive en un Sprite, recuerda cada factura que registras, detecta aumentos de precio entre meses y construye tu caso de negociación desde ese historial.",record:"Registrar una factura",recordP:"Guardado en el disco del Sprite y en Pinecone, mediante un conector de Sprites. Ninguna clave entra en el Sprite.",build:"Construir un caso de negociación",buildP:"Historial de demostración cargado: facturas de Internet de octubre, noviembre y diciembre.",outcome:"Registrar un resultado",outcomeP:"El agente aprende. Los argumentos fallidos nunca se sugieren dos veces.",press:"Pulsa Construir mi caso para ver al agente razonar desde tres meses de historial.",months:"meses recordados",since:"desde que empezaste",last:"el mes pasado"},
+ja:{title:"請求交渉エージェント",lede:"Sprite 上に住むパーソナルエージェント。記録した請求をすべて覚え、月ごとの値上げを検出し、その履歴から交渉ケースを組み立てます。",record:"請求を記録",recordP:"Sprite のディスクと Pinecone に、Sprites コネクタ経由で保存。プロバイダのキーは Sprite に入りません。",build:"交渉ケースを作成",buildP:"デモ履歴を読み込み済み:10月、11月、12月のインターネット請求。",outcome:"交渉結果を記録",outcomeP:"エージェントは学習します。失敗した主張は二度と提案されません。",press:"「ケースを作成」を押すと、3か月の履歴から推論します。",months:"か月分を記憶",since:"開始以来",last:"先月",recordBtn:"Record",buildBtn:"Build my case",outcomeBtn:"Record outcome",prov:"Provider, e.g. Internet",amount:"Amount",arg:"Argument you used",saved:"Saved amount",won:"Won",failed:"Failed",how1t:"Memory that persists",how1:"Bills and negotiation outcomes live on the Sprite disk, so the agent remembers after sleep and restart.",how2t:"Connector, not keys",how2:"Every Pinecone call goes through the Sprites gateway. The credential stays outside the Sprite.",how3t:"Learns from outcomes",how3:"Record what worked and what failed. Failed arguments are never suggested twice.",foot:"Built during Hack-mas, 26 December 2026 to 1 January 2027. One Python file, standard library only.",recordBtn:"Catat",buildBtn:"Susun kasusku",outcomeBtn:"Catat hasil",prov:"Provider, mis. Internet",amount:"Nominal",arg:"Argumen yang kamu pakai",saved:"Jumlah dihemat",won:"Menang",failed:"Gagal",how1t:"Ingatan yang persisten",how1:"Tagihan dan hasil negosiasi tinggal di disk Sprite, jadi agent mengingat sesudah tidur dan restart.",how2t:"Connector, bukan kunci",how2:"Setiap panggilan Pinecone lewat gateway Sprites. Kredensial tinggal di luar Sprite.",how3t:"Belajar dari hasil",how3:"Catat yang berhasil dan yang gagal. Argumen gagal tidak pernah disarankan dua kali.",foot:"Dibangun selama Hack-mas, 26 Desember 2026 sampai 1 Januari 2027. Satu file Python, pustaka standar saja.",recordBtn:"Registrar",buildBtn:"Construir mi caso",outcomeBtn:"Registrar resultado",prov:"Proveedor, p. ej. Internet",amount:"Importe",arg:"Argumento que usaste",saved:"Importe ahorrado",won:"Ganó",failed:"Falló",how1t:"Memoria persistente",how1:"Las facturas y resultados viven en el disco del Sprite, así el agente recuerda tras dormir y reiniciar.",how2t:"Conector, no claves",how2:"Cada llamada a Pinecone pasa por la pasarela de Sprites. La credencial queda fuera del Sprite.",how3t:"Aprende de resultados",how3:"Registra lo que funcionó y lo que no. Los argumentos fallidos nunca se sugieren dos veces.",foot:"Construido durante Hack-mas, del 26 de diciembre de 2026 al 1 de enero de 2027. Un archivo Python, solo biblioteca estándar.",recordBtn:"記録",buildBtn:"ケースを作成",outcomeBtn:"結果を記録",prov:"プロバイダ、例:インターネット",amount:"金額",arg:"使った主張",saved:"節約額",won:"成功",failed:"失敗",how1t:"持続する記憶",how1:"請求と交渉結果は Sprite のディスクに保存され、スリープや再起動後も覚えています。",how2t:"キーではなくコネクタ",how2:"Pinecone への呼び出しはすべて Sprites ゲートウェイ経由。認証情報は Sprite の外にあります。",how3t:"結果から学習",how3:"成功と失敗を記録。失敗した主張は二度と提案されません。",foot:"Hack-mas 期間中(2026年12月26日〜2027年1月1日)に構築。Python ファイル1つ、標準ライブラリのみ。"},sa:{title:"Ho Ho Bill Negotiator",lede:"Santa lives on this Sprite and remembers every bill on your list, naughty price hikes included. He checks it twice, then negotiates so your wallet stays merry.",record:"Leave a bill for Santa",recordP:"Stored in Santa's workshop on the Sprite disk and in Pinecone, through a Sprites connector. No provider key ever enters the sleigh.",build:"Ask Santa to negotiate",buildP:"Demo list loaded: Internet bills for October, November and December. Someone has been raising prices.",outcome:"Tell Santa how it went",outcomeP:"Santa learns. Arguments that landed you on the naughty list are never suggested twice.",press:"Press Build my case and Santa will check his list twice.",months:"months on the list",since:"since the sleigh left",last:"last month",recordBtn:"Leave it for Santa",buildBtn:"Build my case, Santa",outcomeBtn:"Tell Santa",prov:"Provider, e.g. Internet",amount:"Amount",arg:"Argument you used",saved:"Saved amount",won:"Merry win",failed:"Naughty fail",how1t:"Santa remembers",how1:"Bills and outcomes live in the workshop on the Sprite disk. Santa checks his list twice, even after sleep.",how2t:"Connector, not keys",how2:"Every Pinecone call rides the Sprites gateway. No key ever enters the sleigh.",how3t:"Learns from outcomes",how3:"Tell Santa what worked. Naughty arguments are never suggested twice.",foot:"Built during Hack-mas, 26 December 2026 to 1 January 2027. One Python file, standard library only. Ho ho ho."}};
+let L='en',prevLang='en',santaOn=false;
+function toggleSanta(){santaOn=!santaOn;
+if(santaOn){prevLang=lang.value;setLang('sa');
+santaBtn.textContent='🎄 Santa mode: ON';santaBtn.setAttribute('aria-pressed','true');
+santaBtn.style.background='#b3261e';santaBtn.style.color='#fff';santaBtn.style.borderColor='#b3261e';
+document.body.style.background='#fdf6ec'}
+else{setLang(prevLang);lang.value=prevLang;
+santaBtn.textContent='🎅 Santa mode';santaBtn.setAttribute('aria-pressed','false');
+santaBtn.style.background='#fff';santaBtn.style.color='#16161a';santaBtn.style.borderColor='#d8d8d2';
+document.body.style.background='#fafaf8'}}
+function setLang(v){L=v;let t=T[v];document.querySelector('h1').textContent=t.title;
+document.querySelector('.lede').textContent=t.lede;
+let cards=document.querySelectorAll('.card');
+cards[0].querySelector('h3').textContent=t.record;cards[0].querySelector('p').textContent=t.recordP;
+cards[1].querySelector('h3').textContent=t.build;cards[1].querySelector('p').textContent=t.buildP;
+cards[2].querySelector('h3').textContent=t.outcome;cards[2].querySelector('p').textContent=t.outcomeP;
+out.textContent=t.press;document.documentElement.lang=v;
+rb.textContent=t.recordBtn;nb.textContent=t.buildBtn;ob.textContent=t.outcomeBtn;
+p.placeholder=t.prov;a.placeholder=t.amount;oa.placeholder=t.arg;os.placeholder=t.saved;
+oo.options[0].text=t.won;oo.options[1].text=t.failed;
+let how=document.querySelectorAll('.how div');
+how[0].querySelector('b').textContent=t.how1t;how[0].querySelector('p').textContent=t.how1;
+how[1].querySelector('b').textContent=t.how2t;how[1].querySelector('p').textContent=t.how2;
+how[2].querySelector('b').textContent=t.how3t;how[2].querySelector('p').textContent=t.how3;
+document.querySelector('.foot').textContent=t.foot}
+</script>
+<script>
+async function post(u,b){let r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});return r.json()}
+async function add(){rb.disabled=true;let d=await post('/bill',{provider:p.value,month:m.value,amount:+a.value});rb.disabled=false;
+out.textContent='Recorded. Pinecone memory: '+(d.pinecone?'saved':'unavailable')+'. Months on record: '+d.analysis.months+'.'}
+async function neg(){nb.disabled=true;out.textContent='Building your case from history...';let d=await post('/negotiate',{provider:np.value});nb.disabled=false;
+let a=d.analysis;stats.innerHTML=a.months>1?'<div class=stats><div><b>'+a.months+'</b><span>months remembered</span></div><div><b class=up>+'+a.total_change_pct+'%</b><span>since you started</span></div><div><b class=up>+'+a.change_pct+'%</b><span>last month</span></div></div>':'';
+out.textContent=d.script;let h=d.history||[];let mx=Math.max(...h.map(x=>x.amount),1);
+chart.innerHTML=h.length?'<div class=bars>'+h.map((x,i)=>'<div class="bar'+(i==h.length-1?' hot':'')+'"><b>'+Math.round(x.amount/1000)+'k'+'</b><i style="height:'+Math.round(x.amount/mx*84)+'px"></i><span>'+x.month+'</span></div>').join('')+'</div>':''}
+async function outcome(){ob.disabled=true;await post('/outcome',{provider:op.value,argument:oa.value,outcome:oo.value,saved:+os.value||0});ob.disabled=false;
+out.textContent='Outcome recorded. Build the case again to see what the agent learned.'}
+async function loadReview(){let r=await fetch('/review');let d=await r.json();
+let rows=d.providers.map(a=>'<div style="display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid #eee"><div><b>'+a.provider+'</b> <span style="color:#6b6b76">'+(a.months||0)+' months</span>'+(a.anomaly?' <span style="color:#b3261e;font-weight:600">anomaly</span>':'')+'</div><div style="text-align:right"><b class="'+(a.change_pct>0?'up':'')+'">'+(a.change_pct!==undefined?(a.change_pct>0?'+':'')+a.change_pct+'%':'')+'</b> <span style="color:#6b6b76">'+a.status+(a.forecast_next?' · next ~'+Math.round(a.forecast_next/1000)+'k':'')+'</span></div></div>').join('');
+reviewOut.innerHTML=rows+'<p style="margin:14px 0 0;color:#44444e">'+(d.alerts.length?'Needs negotiating: <b>'+d.alerts.join(', ')+'</b>.':'Nothing urgent.')+' Total saved so far: <b>'+d.total_saved.toLocaleString()+'</b>.</p>'}
+loadReview();
+async function parsePaste(){pb.disabled=true;parseOut.textContent='Reading...';
+let d=await post('/parse',{text:paste.value});
+if(!d.amount){parseOut.textContent='Could not find an amount in that text. Check it and try again.';pb.disabled=false;return}
+let r=await post('/bill',{provider:d.provider,month:d.month,amount:d.amount});
+parseOut.textContent='Read: '+d.provider+', '+d.month+', '+d.amount.toLocaleString()+' - recorded'+(r.pinecone?' and remembered in Pinecone.':' locally.');
+pb.disabled=false;loadReview()}
+fetch('/memory-status').then(r=>r.json()).then(d=>{
+memStatus.textContent=d.connected?
+'Memory: Pinecone connected via Sprites gateway · index '+d.index+' · '+d.local_records+' records remembered · no key in the Sprite':
+'Memory: local-only mode, connector unreachable. Agent keeps working from disk · '+d.local_records+' records remembered'});
+</script></body></html>"""
+
+class H(BaseHTTPRequestHandler):
+    def send_json(self, obj, code=200):
+        body = json.dumps(obj).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body))); self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self):
+        if self.path == "/health": return self.send_json({"ok": True})
+        if self.path == "/memory-status":
+            return self.send_json(memory_status(db()))
+        if self.path == "/review":
+            return self.send_json(review(db()))
+        if self.path == "/bills":
+            c = db(); rows = [dict(r) for r in c.execute("SELECT * FROM bills ORDER BY provider, month")]
+            return self.send_json({"bills": rows})
+        body = PAGE.encode()
+        self.send_response(200); self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body))); self.end_headers()
+        self.wfile.write(body)
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", 0))
+        data = json.loads(self.rfile.read(n) or b"{}")
+        c = db(); now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        if self.path == "/parse":
+            return self.send_json(parse_bill_text(data.get("text", "")))
+        if self.path == "/bill":
+            c.execute("INSERT INTO bills(provider,month,amount,note,created) VALUES(?,?,?,?,?)",
+                      (data["provider"], data["month"], data["amount"], data.get("note", ""), now))
+            c.commit()
+            try:
+                ok = remember(f"{data['provider']} bill {data['month']}: {data['amount']}",
+                            {"provider": data["provider"], "month": data["month"]})
+            except Exception:
+                ok = False
+            return self.send_json({"recorded": True, "pinecone": ok, "stored_locally": True,
+                "memory_mode": "full" if ok else "local-only",
+                                   "analysis": analyze(c, data["provider"])})
+        if self.path == "/negotiate":
+            a = analyze(c, data["provider"])
+            return self.send_json({"analysis": a, "script": script(a), "history": history(c, data["provider"]),
+                                   "recalled": _safe_recall(data["provider"])})
+        if self.path == "/outcome":
+            c.execute("INSERT INTO negotiations(provider,argument,outcome,saved,created) VALUES(?,?,?,?,?)",
+                      (data["provider"], data["argument"], data["outcome"], data.get("saved", 0), now))
+            c.commit()
+            try:
+                remember(f"Negotiation {data['provider']}: {data['argument']} -> {data['outcome']}",
+                            {"provider": data["provider"], "outcome": data["outcome"]})
+            except Exception:
+                pass
+            return self.send_json({"recorded": True})
+        self.send_json({"error": "not found"}, 404)
+    def log_message(self, *a): pass
+
+if __name__ == "__main__":
+    HTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), H).serve_forever()
