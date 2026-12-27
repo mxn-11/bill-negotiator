@@ -262,20 +262,20 @@ style="white-space:nowrap;padding:12px 16px;border-radius:999px;border:1px solid
 <div class=card id=reviewCard><h3 id=tReview>Agent review</h3>
 <p id=tReviewSub>The agent checks every provider on its own and flags what needs negotiating.</p>
 <div id=reviewOut>Checking...</div></div>
-<div class=card><h3 id=tPaste>Paste a bill</h3>
-<p id=tPasteP>Paste the text of a bill email or receipt. The agent reads the provider, month and amount itself.</p>
-<textarea id=paste rows=4 placeholder="e.g. Tagihan IndiHome Desember 2026 sebesar Rp135.000" style="width:100%;box-sizing:border-box;padding:12px 14px;border-radius:9px;border:1px solid #d8d8d2;font-size:15px;font-family:inherit"></textarea>
-<div class=row style="margin-top:10px"><button id=pb onclick=parsePaste()>Read and record</button></div>
-<p id=parseOut style="margin:12px 0 0;color:#44444e"></p></div>
-<div class=card><h3>Record a bill</h3><p>Stored on the Sprite disk and in Pinecone, through a Sprites connector. No provider key ever enters the Sprite.</p>
-<div class=row><input id=p placeholder="Provider, e.g. Internet"><input id=m type=month aria-label="Bill month">
-<input id=a placeholder="Amount" type=number><button id=rb onclick=add()>Record</button></div></div>
 <div class=card><h3 id=tBuild>Build a negotiation case</h3><p id=tBuildP>Demo history is loaded so you can try the agent right away.</p>
 <div class=row><input id=np placeholder="Provider" value="Internet"><button id=nb onclick=neg()>Build my case</button></div>
 <div id=stats></div><div id=chart></div><div class=row style="margin-top:14px">
 <button id=copyBtn disabled onclick=copyScript()>Copy script</button>
 <button id=dlBtn disabled onclick=downloadCase() style="background:#fff;color:#16161a;border:1px solid #d8d8d2">Download case</button></div>
 <pre id=out>Press Build my case to see the agent reason from its recorded history.</pre></div>
+<div class=card><h3 id=tPaste>Paste a bill</h3>
+<p id=tPasteP>Paste the text of a bill email or receipt. The agent reads the provider, month and amount itself.</p>
+<textarea id=paste rows=4 placeholder="e.g. Your Internet bill for December 2026 is 135,000" style="width:100%;box-sizing:border-box;padding:12px 14px;border-radius:9px;border:1px solid #d8d8d2;font-size:15px;font-family:inherit"></textarea>
+<div class=row style="margin-top:10px"><button id=pb onclick=parsePaste()>Read and record</button></div>
+<p id=parseOut style="margin:12px 0 0;color:#44444e"></p></div>
+<div class=card><h3 id=tRecord>Record a bill</h3><p id=tRecordP>Stored on the Sprite disk and in Pinecone, through a Sprites connector. No provider key ever enters the Sprite.</p>
+<div class=row><input id=p placeholder="Provider, e.g. Internet"><label style="display:flex;flex-direction:column;gap:4px;font-size:13px;color:#6b6b76">Bill month<input id=m type=month aria-label="Bill month"></label>
+<input id=a placeholder="Amount" type=number><button id=rb onclick=add()>Record</button></div></div>
 <div class=card><h3 id=tProvider>Provider settings</h3>
 <p id=tProviderP>Due day and a competitor offer. The agent flags bills due this week and names the competitor price in your script.</p>
 <div class=row><input id=pp placeholder="Provider" value="Internet">
@@ -283,14 +283,14 @@ style="white-space:nowrap;padding:12px 16px;border-radius:999px;border:1px solid
 <input id=pc placeholder="Competitor name"><input id=pcp placeholder="Competitor price" type=number>
 <button id=psb onclick=saveProvider()>Save</button></div>
 <p id=providerOut style="margin:12px 0 0;color:#44444e"></p></div>
-<div class=card><h3>Record a negotiation outcome</h3><p>The agent learns. Failed arguments are never suggested twice.</p>
+<div class=card><h3 id=tOutcome>Record a negotiation outcome</h3><p id=tOutcomeP>The agent learns. Failed arguments are never suggested twice.</p>
 <div class=row><input id=op placeholder="Provider" value="Internet"><input id=oa placeholder="Argument you used">
 <select id=oo><option value=won>Won</option><option value=failed>Failed</option></select>
 <input id=os placeholder="Saved amount" type=number><button id=ob onclick=outcome()>Record outcome</button></div></div>
 <div class=how>
-<div><b>Memory that persists</b><p>Bills and negotiation outcomes live on the Sprite disk, so the agent remembers after sleep and restart.</p></div>
-<div><b>Connector, not keys</b><p>Every Pinecone call goes through the Sprites gateway. The credential stays outside the Sprite.</p></div>
-<div><b>Learns from outcomes</b><p>Record what worked and what failed. Failed arguments are never suggested twice.</p></div>
+<div><b>Memory that persists</b><p>Disk plus Pinecone, so the agent remembers after sleep and restart.</p></div>
+<div><b>Connector, not keys</b><p>The credential stays in the Sprites gateway, outside the Sprite.</p></div>
+<div><b>Learns from outcomes</b><p>What worked is reused. What failed is not.</p></div>
 </div>
 <p class=foot>Built during Hack-mas, 26 December 2026 to 1 January 2027. One Python file, standard library only.</p>
 </div>
